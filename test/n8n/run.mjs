@@ -199,6 +199,15 @@ const flags = [
 	`${join(ROOT, 'dist')}:/enforra:ro`,
 ];
 
+async function ready() {
+	for (let turn = 0; turn < 120; turn += 1) {
+		await wait(1_000);
+		const answer = await fetch('http://127.0.0.1:5678/healthz/readiness').catch(() => undefined);
+		if (answer?.ok) return wait(3_000);
+	}
+	throw new Error('n8n did not start');
+}
+
 async function send(name, items, most = 90_000) {
 	const from = ran.length;
 	const began = Date.now();
@@ -215,14 +224,6 @@ async function send(name, items, most = 90_000) {
 }
 
 try {
-	for (const args of [
-		['import:credentials', '--input=/given/credentials.json'],
-		['import:workflow', '--input=/given/workflows.json'],
-		...Object.values(flows).map(({ id }) => ['publish:workflow', `--id=${id}`]),
-	]) {
-		const { code, out } = await docker('run', '--rm', ...flags, IMAGE, ...args);
-		if (code !== 0) throw new Error(`${args.join(' ')}: ${out.slice(-1500)}`);
-	}
 	const started = await docker(
 		'run',
 		'-d',
@@ -234,16 +235,19 @@ try {
 		IMAGE,
 	);
 	if (started.code !== 0) throw new Error(started.out);
-	let ready = false;
-	for (let turn = 0; turn < 120 && !ready; turn += 1) {
-		await wait(1_000);
-		ready = await fetch('http://127.0.0.1:5678/healthz/readiness').then(
-			(one) => one.ok,
-			() => false,
-		);
+	await ready();
+	// n8n 3 only takes credentials after its first start, because that is when it makes its key.
+	const steps = [
+		['import:credentials', '--input=/given/credentials.json'],
+		['import:workflow', '--input=/given/workflows.json'],
+		...Object.values(flows).map(({ id }) => ['publish:workflow', `--id=${id}`]),
+	];
+	for (const step of steps) {
+		const { code, out } = await docker('exec', NAME, 'n8n', ...step);
+		if (code !== 0) throw new Error(`${step.join(' ')}: ${out.slice(-1500)}`);
 	}
-	if (!ready) throw new Error('n8n did not start');
-	await wait(3_000);
+	await docker('restart', NAME);
+	await ready();
 	console.log(`${IMAGE} is version ${(await docker('exec', NAME, 'n8n', '--version')).out.trim()}`);
 
 	const small = await send('refund', [{ order: '1', amount: 40 }]);
