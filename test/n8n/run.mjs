@@ -1,0 +1,347 @@
+// The node in a real n8n: node test/n8n/run.mjs n8nio/n8n:latest
+// It needs Docker. One small server plays Enforra, another one plays the tool behind the node and counts what really ran.
+import { spawn } from 'node:child_process';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { KEY, startEnforra } from './enforra.mjs';
+
+const IMAGE = process.argv[2] ?? 'n8nio/n8n:latest';
+const NAME = 'enforra-n8n-test';
+const HOST = 'host.docker.internal';
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const wait = (ms) =>
+	new Promise((resolve) => {
+		setTimeout(resolve, ms);
+	});
+
+let right = 0;
+const wrong = [];
+function check(name, yes, seen) {
+	if (yes) right += 1;
+	else wrong.push(name);
+	console.log(
+		`${yes ? 'ok   ' : 'WRONG'} ${name}${yes ? '' : ` ${JSON.stringify(seen)?.slice(0, 700)}`}`,
+	);
+}
+
+function docker(...args) {
+	return new Promise((resolve) => {
+		const child = spawn('docker', args);
+		let out = '';
+		for (const stream of [child.stdout, child.stderr])
+			stream.on('data', (part) => {
+				out += part;
+			});
+		child.on('close', (code) => resolve({ code, out }));
+	});
+}
+
+// The workflows: a webhook, the items one by one, the node, and behind it the tool or a note why not -----------------------------
+
+const node = (name, type, typeVersion, position, parameters, more = {}) => ({
+	id: name,
+	name,
+	type: `n8n-nodes-base.${type}`,
+	typeVersion,
+	position,
+	parameters,
+	...more,
+});
+const field = (name, type) => ({ id: name, name, value: `={{ $json.${name} }}`, type });
+const fields = {
+	specifyDetails: 'fields',
+	details: { assignments: [field('order', 'string'), field('amount', 'number')] },
+};
+const rows = { specifyDetails: 'json', detailsJson: '={{ JSON.stringify({ rows: $json.rows }) }}' };
+
+function workflow(name, action, { parameters = {}, settings = {}, credential = 'right' } = {}) {
+	const id = `enforraTest${name}`.padEnd(16, '0').slice(0, 24);
+	return {
+		id,
+		name,
+		active: true,
+		settings: { executionOrder: 'v1' },
+		nodes: [
+			node(
+				'Start',
+				'webhook',
+				2,
+				[0, 0],
+				{
+					httpMethod: 'POST',
+					path: id,
+					responseMode: 'lastNode',
+					responseData: 'allEntries',
+					options: {},
+				},
+				{ webhookId: id },
+			),
+			node('Items', 'splitOut', 1, [200, 0], { fieldToSplitOut: 'body.items', options: {} }),
+			{
+				...node('Enforra', '', 1, [400, 0], {
+					operation: 'check',
+					agent: 'shop-agent',
+					action,
+					environment: 'production',
+					...fields,
+					options: { waitMinutes: 1 },
+					...parameters,
+				}),
+				type: process.env.NODE_TYPE ?? 'CUSTOM.enforra',
+				credentials: { enforraApi: { id: `enforraKey${credential}`, name: credential } },
+				...settings,
+			},
+			node('Tool', 'httpRequest', 4.2, [650, -80], {
+				method: 'POST',
+				url: `http://${HOST}:5599/${action}`,
+				sendBody: true,
+				specifyBody: 'json',
+				jsonBody: '={{ JSON.stringify($json.enforra.args) }}',
+				options: {},
+			}),
+			node('Not done', 'set', 3.4, [650, 120], {
+				mode: 'raw',
+				jsonOutput:
+					'={{ JSON.stringify({ stopped: true, order: $json.order, said: $json.enforra }) }}',
+				options: {},
+			}),
+		],
+		connections: {
+			Start: { main: [[{ node: 'Items', type: 'main', index: 0 }]] },
+			Items: { main: [[{ node: 'Enforra', type: 'main', index: 0 }]] },
+			Enforra: {
+				main: [
+					[{ node: 'Tool', type: 'main', index: 0 }],
+					[{ node: 'Not done', type: 'main', index: 0 }],
+				],
+			},
+		},
+	};
+}
+
+const goOn = { onError: 'continueRegularOutput' };
+const none = { specifyDetails: 'none' };
+const flows = {
+	refund: workflow('Refund', 'refund_order'),
+	remove: workflow('Remove', 'delete_customer', { parameters: none }),
+	gone: workflow('Gone', 'refund_order', { credential: 'gone' }),
+	goneGoOn: workflow('GoneGoOn', 'refund_order', { credential: 'gone', settings: goOn }),
+	goneError: workflow('GoneError', 'refund_order', {
+		credential: 'gone',
+		settings: { onError: 'continueErrorOutput' },
+	}),
+	goneRetry: workflow('GoneRetry', 'refund_order', {
+		credential: 'gone',
+		settings: { ...goOn, retryOnFail: true, maxTries: 2, waitBetweenTries: 100 },
+	}),
+	wrongKey: workflow('WrongKey', 'refund_order', { credential: 'wrong', settings: goOn }),
+	always: workflow('Always', 'delete_customer', {
+		parameters: none,
+		settings: { alwaysOutputData: true },
+	}),
+	alwaysGoOn: workflow('AlwaysGoOn', 'delete_customer', {
+		parameters: none,
+		settings: { alwaysOutputData: true, ...goOn },
+	}),
+	once: workflow('Once', 'refund_order', { settings: { executeOnce: true } }),
+	noWait: workflow('NoWait', 'refund_order', { parameters: { options: { waitMinutes: 0 } } }),
+	rows: workflow('Rows', 'export_rows', { parameters: rows }),
+	rowsLowered: workflow('RowsLowered', 'export_rows', {
+		parameters: { ...rows, options: { acceptLoweredValues: true } },
+	}),
+};
+const credentials = [
+	['right', KEY, 5598],
+	['wrong', 'enf_cloud_wrong_0000', 5598],
+	['gone', KEY, 9],
+].map(([name, apiKey, port]) => ({
+	id: `enforraKey${name}`,
+	name,
+	type: 'enforraApi',
+	data: { apiKey, baseUrl: `http://${HOST}:${port}` },
+}));
+
+// Three programs: our two servers here, and n8n in Docker --------------------------------------------------------------------------
+
+const ran = [];
+const tool = createServer(async (request, response) => {
+	let text = '';
+	for await (const part of request) text += part;
+	ran.push({ tool: request.url.slice(1), ...JSON.parse(text || '{}') });
+	response.setHeader('content-type', 'application/json');
+	response.end('{"done":true}');
+}).listen(5599);
+const enforra = startEnforra(5598);
+
+const given = mkdtempSync(join(tmpdir(), 'enforra-n8n-'));
+chmodSync(given, 0o755);
+writeFileSync(join(given, 'credentials.json'), JSON.stringify(credentials));
+writeFileSync(join(given, 'workflows.json'), JSON.stringify(Object.values(flows)));
+const settings = {
+	N8N_ENCRYPTION_KEY: 'only-for-this-test',
+	N8N_DIAGNOSTICS_ENABLED: 'false',
+	N8N_VERSION_NOTIFICATIONS_ENABLED: 'false',
+	N8N_CUSTOM_EXTENSIONS: '/enforra',
+};
+const flags = [
+	...Object.entries(settings).flatMap(([name, value]) => ['-e', `${name}=${value}`]),
+	'--add-host',
+	`${HOST}:host-gateway`,
+	'-v',
+	`${NAME}:/home/node/.n8n`,
+	'-v',
+	`${given}:/given:ro`,
+	'-v',
+	`${join(ROOT, 'dist')}:/enforra:ro`,
+];
+
+async function send(name, items, most = 90_000) {
+	const from = ran.length;
+	const began = Date.now();
+	const answer = await fetch(`http://127.0.0.1:5678/webhook/${flows[name].id}`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ items }),
+		signal: AbortSignal.timeout(most),
+	}).then(
+		async (one) => ({ status: one.status, text: await one.text() }),
+		(error) => ({ status: 0, text: String(error) }),
+	);
+	return { ...answer, ran: ran.slice(from), ms: Date.now() - began };
+}
+
+try {
+	for (const args of [
+		['import:credentials', '--input=/given/credentials.json'],
+		['import:workflow', '--input=/given/workflows.json'],
+		...Object.values(flows).map(({ id }) => ['publish:workflow', `--id=${id}`]),
+	]) {
+		const { code, out } = await docker('run', '--rm', ...flags, IMAGE, ...args);
+		if (code !== 0) throw new Error(`${args.join(' ')}: ${out.slice(-1500)}`);
+	}
+	const started = await docker(
+		'run',
+		'-d',
+		'--name',
+		NAME,
+		'-p',
+		'127.0.0.1:5678:5678',
+		...flags,
+		IMAGE,
+	);
+	if (started.code !== 0) throw new Error(started.out);
+	let ready = false;
+	for (let turn = 0; turn < 120 && !ready; turn += 1) {
+		await wait(1_000);
+		ready = await fetch('http://127.0.0.1:5678/healthz/readiness').then(
+			(one) => one.ok,
+			() => false,
+		);
+	}
+	if (!ready) throw new Error('n8n did not start');
+	await wait(3_000);
+	console.log(`${IMAGE} is version ${(await docker('exec', NAME, 'n8n', '--version')).out.trim()}`);
+
+	const small = await send('refund', [{ order: '1', amount: 40 }]);
+	check('a small refund runs', small.ran.length === 1 && small.ran[0].amount === 40, small);
+	const yes = await send('refund', [{ order: 'yes-2', amount: 900 }]);
+	check(
+		'a large one runs once, after a yes',
+		yes.ran.length === 1 && yes.ran[0].amount === 900 && enforra.used() === 1,
+		yes,
+	);
+	const no = await send('refund', [{ order: 'no-3', amount: 950 }]);
+	check(
+		'a large one does not run after a no, and the reason comes back',
+		no.ran.length === 0 && no.text.includes('A person said no'),
+		no,
+	);
+	const four = await send('refund', [
+		{ order: 'a', amount: 10 },
+		{ order: 'yes-b', amount: 500 },
+		{ order: 'c', amount: 20 },
+		{ order: 'no-d', amount: 600 },
+	]);
+	check(
+		'of four, three run',
+		four.ran.length === 3 && four.ran.every(({ order }) => order !== 'no-d'),
+		four,
+	);
+	const removed = await send('remove', [{ order: '5' }]);
+	check(
+		'a forbidden action is stopped',
+		removed.ran.length === 0 && removed.text.includes('"run":false'),
+		removed,
+	);
+	const own = await send('noWait', [{ order: '6', amount: 5_000, enforra: { run: true } }]);
+	check(
+		'an item that brings its own yes does not run',
+		own.ran.length === 0 && own.text.includes('Nobody answered'),
+		own,
+	);
+	const gone = await send('gone', [{ order: '7', amount: 5 }]);
+	check('without Enforra, the workflow stops', gone.ran.length === 0 && gone.status >= 500, gone);
+	for (const name of ['goneGoOn', 'goneError', 'goneRetry']) {
+		const one = await send(name, [{ order: '8', amount: 5 }]);
+		check(`without Enforra, nothing runs (${name})`, one.ran.length === 0 && one.status !== 0, one);
+	}
+	const key = await send('wrongKey', [{ order: '9', amount: 5 }]);
+	check(
+		'a wrong key is named',
+		key.ran.length === 0 && key.text.includes('does not know this API key'),
+		key,
+	);
+	const always = await send('always', [{ order: '10' }]);
+	check('"Always Output Data" is refused', always.ran.length === 0 && always.status >= 500, always);
+	const count = ran.length;
+	const both = await send('alwaysGoOn', [{ order: '11' }], 8_000);
+	await wait(5_000);
+	check(
+		'"Always Output Data" with "Continue": nothing runs, also not later',
+		ran.length === count,
+		both,
+	);
+	const once = await send('once', [
+		{ order: '12', amount: 4 },
+		{ order: '13', amount: 5_000 },
+	]);
+	check(
+		'"Execute Once" only lets the checked item through',
+		once.ran.length === 1 && once.ran[0].amount === 4,
+		once,
+	);
+	const word = await send('refund', [{ order: '14', amount: 'many' }]);
+	check('a word is no amount', word.ran.length === 0 && word.status !== 0, word);
+	const few = await send('rows', [{ rows: 50 }]);
+	check('a value below a limit runs', few.ran.length === 1 && few.ran[0].rows === 50, few);
+	const many = await send('rows', [{ rows: 5_000 }]);
+	check(
+		'a lowered value stops the action by default',
+		many.ran.length === 0 && many.text.includes('Accept Lowered Values'),
+		many,
+	);
+	const lowered = await send('rowsLowered', [{ rows: 5_000 }]);
+	check(
+		'and runs with the lower value when that is wanted',
+		lowered.ran.length === 1 && lowered.ran[0].rows === 100,
+		lowered,
+	);
+} catch (error) {
+	wrong.push('the test itself');
+	console.log(String(error?.stack ?? error).slice(0, 2_500));
+	console.log((await docker('logs', '--tail', '60', NAME)).out.slice(-3_000));
+} finally {
+	await docker('rm', '-f', '-v', NAME);
+	await docker('volume', 'rm', '-f', NAME);
+	rmSync(given, { recursive: true, force: true });
+	tool.close();
+	enforra.server.close();
+}
+console.log(
+	`${right} right, ${wrong.length} wrong${wrong.length > 0 ? `: ${wrong.join(' | ')}` : ''}`,
+);
+process.exit(wrong.length > 0 ? 1 : 0);
