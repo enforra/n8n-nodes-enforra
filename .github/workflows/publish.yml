@@ -1,5 +1,5 @@
 # Publishes this package to npm when a version tag such as 0.1.0 is pushed. GitHub signs where it was built (provenance),
-# which n8n asks for. npm trusts this workflow (Trusted Publishers), so there is no key in this repository.
+# which n8n asks for. The key is only needed until npm trusts this workflow (npmjs.com, Trusted Publisher).
 
 name: Publish
 
@@ -35,4 +35,8 @@ jobs:
         run: 'npm test'
 
       - name: Release
-        run: 'npm run release'
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"; fi
+          npm run release
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

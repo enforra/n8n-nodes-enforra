@@ -17,7 +17,11 @@ Put this node in front of a step that matters, such as a refund, an email or a d
 
 ## Installation
 
-In n8n, open **Settings > Community nodes > Install** and enter `@enforra/n8n-nodes-enforra`. The [n8n guide](https://docs.n8n.io/integrations/community-nodes/installation/) has more ways.
+In n8n, open **Settings > Community nodes > Install** and enter `@enforra/n8n-nodes-enforra`.
+
+n8n has not verified this node yet. So from version 3 on, whoever runs your n8n has to allow such nodes first, with the environment variable `N8N_UNVERIFIED_PACKAGES_ENABLED=true`.
+
+**You use n8n Cloud, or you cannot install nodes?** The same check also works with the nodes that every n8n has. [This guide](https://enforra.com/docs/n8n) has the workflow to import.
 
 ## Credentials
 
@@ -96,7 +100,7 @@ The name of the agent, the name of the action, the environment, and the details 
 
 ## Compatibility
 
-Tested with n8n 2.50. The node needs no other packages.
+Every change is tested in a real n8n, with the newest version 3 and with version 2. The node needs no other packages.
 
 ## Resources
 
