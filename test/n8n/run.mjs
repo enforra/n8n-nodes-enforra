@@ -165,6 +165,77 @@ const credentials = [
 	data: { apiKey, baseUrl: `http://${HOST}:${port}` },
 }));
 
+// The workflow of our guide does the same with the nodes that every n8n has. The README sends people there who cannot install nodes.
+const GUIDE = 'https://enforra.com/downloads/enforra-guard-n8n.json';
+const guide = JSON.parse(
+	(await (await fetch(GUIDE)).text()).replaceAll('https://api.enforra.com', `http://${HOST}:5598`),
+);
+Object.assign(guide, { id: 'enforraTestGuide', active: true });
+for (const one of guide.nodes.filter(({ type }) => type.endsWith('.httpRequest'))) {
+	one.credentials = { httpHeaderAuth: { id: 'enforraKeyheader', name: 'header' } };
+}
+const input = (id, type) => ({
+	id,
+	displayName: id,
+	required: false,
+	defaultMatch: false,
+	display: true,
+	canBeUsedToMatch: true,
+	type,
+});
+const isTrue = {
+	options: { caseSensitive: true, leftValue: '', typeValidation: 'strict', version: 2 },
+	conditions: [
+		{
+			id: 'run',
+			leftValue: '={{ $json.run }}',
+			rightValue: '',
+			operator: { type: 'boolean', operation: 'true', singleValue: true },
+		},
+	],
+	combinator: 'and',
+};
+const guided = workflow('Guided', 'refund_order');
+Object.assign(guided.nodes[2], {
+	...node('Enforra', 'executeWorkflow', 1.2, [400, 0], {
+		workflowId: { __rl: true, value: guide.id, mode: 'id' },
+		workflowInputs: {
+			mappingMode: 'defineBelow',
+			value: {
+				agent: 'shop-agent',
+				tool: 'refund_order',
+				environment: 'production',
+				args: '={{ { order: $json.order, amount: $json.amount } }}',
+			},
+			matchingColumns: [],
+			schema: [
+				input('agent', 'string'),
+				input('tool', 'string'),
+				input('environment', 'string'),
+				input('args', 'object'),
+			],
+			attemptToConvertTypes: false,
+			convertFieldsToString: false,
+		},
+		options: {},
+	}),
+	credentials: undefined,
+});
+guided.nodes.push(node('May it run?', 'if', 2.2, [520, 0], { conditions: isTrue, options: {} }));
+guided.nodes.find(({ name }) => name === 'Tool').parameters.jsonBody =
+	'={{ JSON.stringify($json.args) }}';
+guided.nodes.find(({ name }) => name === 'Not done').parameters.jsonOutput =
+	'={{ JSON.stringify({ stopped: true, said: $json }) }}';
+guided.connections['May it run?'] = guided.connections.Enforra;
+guided.connections.Enforra = { main: [[{ node: 'May it run?', type: 'main', index: 0 }]] };
+Object.assign(flows, { guided });
+credentials.push({
+	id: 'enforraKeyheader',
+	name: 'header',
+	type: 'httpHeaderAuth',
+	data: { name: 'Authorization', value: `Bearer ${KEY}` },
+});
+
 // Three programs: our two servers here, and n8n in Docker --------------------------------------------------------------------------
 
 const ran = [];
@@ -180,7 +251,8 @@ const enforra = startEnforra(5598);
 const given = mkdtempSync(join(tmpdir(), 'enforra-n8n-'));
 chmodSync(given, 0o755);
 writeFileSync(join(given, 'credentials.json'), JSON.stringify(credentials));
-writeFileSync(join(given, 'workflows.json'), JSON.stringify(Object.values(flows)));
+const all = [guide, ...Object.values(flows)];
+writeFileSync(join(given, 'workflows.json'), JSON.stringify(all));
 const settings = {
 	N8N_ENCRYPTION_KEY: 'only-for-this-test',
 	N8N_DIAGNOSTICS_ENABLED: 'false',
@@ -240,7 +312,7 @@ try {
 	const steps = [
 		['import:credentials', '--input=/given/credentials.json'],
 		['import:workflow', '--input=/given/workflows.json'],
-		...Object.values(flows).map(({ id }) => ['publish:workflow', `--id=${id}`]),
+		...all.map(({ id }) => ['publish:workflow', `--id=${id}`]),
 	];
 	for (const step of steps) {
 		const { code, out } = await docker('exec', NAME, 'n8n', ...step);
@@ -333,6 +405,26 @@ try {
 		'and runs with the lower value when that is wanted',
 		lowered.ran.length === 1 && lowered.ran[0].rows === 100,
 		lowered,
+	);
+
+	const usedBefore = enforra.used();
+	const guidedSmall = await send('guided', [{ order: '20', amount: 40 }]);
+	check(
+		'the workflow of the guide: a small refund runs',
+		guidedSmall.ran.length === 1 && guidedSmall.ran[0].amount === 40,
+		guidedSmall,
+	);
+	const guidedYes = await send('guided', [{ order: 'yes-21', amount: 900 }]);
+	check(
+		'the workflow of the guide: a large one after a yes',
+		guidedYes.ran.length === 1 && enforra.used() === usedBefore + 1,
+		guidedYes,
+	);
+	const guidedNo = await send('guided', [{ order: 'no-22', amount: 900 }]);
+	check(
+		'the workflow of the guide: not after a no',
+		guidedNo.ran.length === 0 && guidedNo.text.includes('A person said no'),
+		guidedNo,
 	);
 } catch (error) {
 	wrong.push('the test itself');
