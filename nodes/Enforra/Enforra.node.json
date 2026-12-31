@@ -1,0 +1,21 @@
+{
+	"node": "@enforra/n8n-nodes-enforra.enforra",
+	"nodeVersion": "1.0",
+	"codexVersion": "1.0",
+	"categories": ["Development", "Utility"],
+	"resources": {
+		"credentialDocumentation": [
+			{ "url": "https://github.com/enforra/n8n-nodes-enforra#credentials" }
+		],
+		"primaryDocumentation": [{ "url": "https://github.com/enforra/n8n-nodes-enforra#readme" }]
+	},
+	"alias": [
+		"approval",
+		"human in the loop",
+		"guardrail",
+		"policy",
+		"permission",
+		"limit",
+		"AI agent"
+	]
+}

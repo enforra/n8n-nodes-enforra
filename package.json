@@ -1,0 +1,64 @@
+{
+	"name": "@enforra/n8n-nodes-enforra",
+	"version": "0.1.0",
+	"description": "Check an action of an AI agent in n8n before it happens: your rules let it run, stop it or ask a person.",
+	"license": "MIT",
+	"homepage": "https://enforra.com/docs/n8n",
+	"keywords": [
+		"n8n-community-node-package",
+		"n8n",
+		"ai-agents",
+		"guardrails",
+		"human-in-the-loop",
+		"approval",
+		"policy"
+	],
+	"author": {
+		"name": "Enforra",
+		"email": "hello@enforra.com"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/enforra/n8n-nodes-enforra.git"
+	},
+	"bugs": {
+		"url": "https://github.com/enforra/n8n-nodes-enforra/issues"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"scripts": {
+		"build": "n8n-node build",
+		"build:watch": "tsc --watch",
+		"dev": "n8n-node dev",
+		"lint": "n8n-node lint",
+		"lint:fix": "n8n-node lint --fix",
+		"release": "n8n-node release",
+		"prepublishOnly": "n8n-node prerelease",
+		"test": "npm run build && node --test 'test/*.test.mjs'"
+	},
+	"files": [
+		"dist",
+		"!dist/**/*.tsbuildinfo"
+	],
+	"n8n": {
+		"n8nNodesApiVersion": 1,
+		"strict": true,
+		"credentials": [
+			"dist/credentials/EnforraApi.credentials.js"
+		],
+		"nodes": [
+			"dist/nodes/Enforra/Enforra.node.js"
+		]
+	},
+	"devDependencies": {
+		"@n8n/node-cli": "1.7.5",
+		"eslint": "9.32.0",
+		"prettier": "3.6.2",
+		"release-it": "^21.1.0",
+		"typescript": "5.9.2"
+	},
+	"peerDependencies": {
+		"n8n-workflow": "*"
+	}
+}

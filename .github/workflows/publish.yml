@@ -1,0 +1,38 @@
+# Publishes this package to npm when a version tag such as 0.1.0 is pushed. GitHub signs where it was built (provenance),
+# which n8n asks for. npm trusts this workflow (Trusted Publishers), so there is no key in this repository.
+
+name: Publish
+
+on:
+  push:
+    tags:
+      - '*.*.*'
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+
+    permissions:
+      # Required to mint an OIDC token for npm provenance attestation.
+      id-token: write
+      # Scoped down from the default (write) for least-privilege publishing.
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: 'npm ci'
+
+      - name: Test
+        run: 'npm test'
+
+      - name: Release
+        run: 'npm run release'
