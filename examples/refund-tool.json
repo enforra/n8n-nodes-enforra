@@ -1,290 +1,260 @@
 {
-  "name": "An AI agent refunds small amounts, and asks before large ones",
-  "nodes": [
-    {
-      "id": "Note 1",
-      "name": "Note 1",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        -60,
-        -200
-      ],
-      "parameters": {
-        "content": "## 1. Your agent\nIt gets one tool, **refund_order**. Choose your own model here.",
-        "width": 900,
-        "height": 520
-      }
-    },
-    {
-      "id": "Note 2",
-      "name": "Note 2",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        -60,
-        360
-      ],
-      "parameters": {
-        "content": "## 2. The tool, with Enforra in front of the refund\nYour rules in Enforra decide: a small refund runs, a large one waits for a person. The agent cannot leave this check out.",
-        "width": 900,
-        "height": 500,
-        "color": 4
-      }
-    },
-    {
-      "id": "Chat",
-      "name": "When a customer writes",
-      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
-      "typeVersion": 1.1,
-      "position": [
-        0,
-        0
-      ],
-      "webhookId": "b7c5e7a2-6f0e-4a53-9d8c-1b2f7f2c9a10",
-      "parameters": {
-        "options": {}
-      }
-    },
-    {
-      "id": "Agent",
-      "name": "Support agent",
-      "type": "@n8n/n8n-nodes-langchain.agent",
-      "typeVersion": 2.2,
-      "position": [
-        280,
-        0
-      ],
-      "parameters": {
-        "options": {
-          "systemMessage": "You help the customers of a shop. Use refund_order to refund an order. When a refund was not done, tell the customer why, and do not try it again."
-        }
-      }
-    },
-    {
-      "id": "Model",
-      "name": "OpenAI Chat Model",
-      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
-      "typeVersion": 1.2,
-      "position": [
-        220,
-        200
-      ],
-      "parameters": {
-        "model": {
-          "__rl": true,
-          "mode": "list",
-          "value": "gpt-5-mini",
-          "cachedResultName": "gpt-5-mini"
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "Tool",
-      "name": "refund_order",
-      "type": "@n8n/n8n-nodes-langchain.toolWorkflow",
-      "typeVersion": 2.2,
-      "position": [
-        460,
-        200
-      ],
-      "parameters": {
-        "description": "Refunds an order. Needs the number of the order and the amount in dollars.",
-        "workflowId": {
-          "__rl": true,
-          "mode": "id",
-          "value": "={{ $workflow.id }}"
-        },
-        "workflowInputs": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "order": "={{ $fromAI('order', 'The number of the order', 'string') }}",
-            "amount": "={{ $fromAI('amount', 'The amount in dollars', 'number') }}"
-          },
-          "matchingColumns": [],
-          "schema": [
-            {
-              "id": "order",
-              "displayName": "order",
-              "required": true,
-              "defaultMatch": false,
-              "display": true,
-              "canBeUsedToMatch": true,
-              "type": "string"
-            },
-            {
-              "id": "amount",
-              "displayName": "amount",
-              "required": true,
-              "defaultMatch": false,
-              "display": true,
-              "canBeUsedToMatch": true,
-              "type": "number"
-            }
-          ],
-          "attemptToConvertTypes": false,
-          "convertFieldsToString": false
-        }
-      }
-    },
-    {
-      "id": "Called",
-      "name": "When the agent refunds",
-      "type": "n8n-nodes-base.executeWorkflowTrigger",
-      "typeVersion": 1.1,
-      "position": [
-        0,
-        580
-      ],
-      "parameters": {
-        "inputSource": "workflowInputs",
-        "workflowInputs": {
-          "values": [
-            {
-              "name": "order"
-            },
-            {
-              "name": "amount",
-              "type": "number"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "id": "Enforra",
-      "name": "Enforra",
-      "type": "@enforra/n8n-nodes-enforra.enforra",
-      "typeVersion": 1,
-      "position": [
-        280,
-        580
-      ],
-      "parameters": {
-        "operation": "check",
-        "agent": "support-agent",
-        "action": "refund_order",
-        "environment": "production",
-        "specifyDetails": "fields",
-        "details": {
-          "assignments": [
-            {
-              "id": "order",
-              "name": "order",
-              "value": "={{ $json.order }}",
-              "type": "string"
-            },
-            {
-              "id": "amount",
-              "name": "amount",
-              "value": "={{ $json.amount }}",
-              "type": "number"
-            }
-          ]
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "Refund",
-      "name": "Refund the order",
-      "type": "n8n-nodes-base.set",
-      "typeVersion": 3.4,
-      "position": [
-        620,
-        480
-      ],
-      "parameters": {
-        "mode": "raw",
-        "jsonOutput": "={{ JSON.stringify({ refunded: true, order: $json.order, amount: $json.amount }) }}",
-        "options": {}
-      },
-      "notes": "Your own refund step",
-      "notesInFlow": true
-    },
-    {
-      "id": "Why",
-      "name": "Say why not",
-      "type": "n8n-nodes-base.set",
-      "typeVersion": 3.4,
-      "position": [
-        620,
-        680
-      ],
-      "parameters": {
-        "mode": "raw",
-        "jsonOutput": "={{ JSON.stringify({ refunded: false, reason: $json.enforra.reason }) }}",
-        "options": {}
-      }
-    }
-  ],
-  "connections": {
-    "When a customer writes": {
-      "main": [
-        [
-          {
-            "node": "Support agent",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "OpenAI Chat Model": {
-      "ai_languageModel": [
-        [
-          {
-            "node": "Support agent",
-            "type": "ai_languageModel",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "refund_order": {
-      "ai_tool": [
-        [
-          {
-            "node": "Support agent",
-            "type": "ai_tool",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "When the agent refunds": {
-      "main": [
-        [
-          {
-            "node": "Enforra",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Enforra": {
-      "main": [
-        [
-          {
-            "node": "Refund the order",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Say why not",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    }
-  },
-  "settings": {
-    "executionOrder": "v1"
-  },
-  "pinData": {}
+	"name": "An AI agent refunds small amounts, and asks before large ones",
+	"nodes": [
+		{
+			"id": "Note 1",
+			"name": "Note 1",
+			"type": "n8n-nodes-base.stickyNote",
+			"typeVersion": 1,
+			"position": [-60, -200],
+			"parameters": {
+				"content": "## 1. Your agent\nIt gets one tool, **refund_order**. Choose your own model here.",
+				"width": 900,
+				"height": 520
+			}
+		},
+		{
+			"id": "Note 2",
+			"name": "Note 2",
+			"type": "n8n-nodes-base.stickyNote",
+			"typeVersion": 1,
+			"position": [-60, 360],
+			"parameters": {
+				"content": "## 2. The tool, with Enforra in front of the refund\nYour rules in Enforra decide: a small refund runs, a large one waits for a person. The agent cannot leave this check out.",
+				"width": 900,
+				"height": 500,
+				"color": 4
+			}
+		},
+		{
+			"id": "Chat",
+			"name": "When a customer writes",
+			"type": "@n8n/n8n-nodes-langchain.chatTrigger",
+			"typeVersion": 1.1,
+			"position": [0, 0],
+			"webhookId": "b7c5e7a2-6f0e-4a53-9d8c-1b2f7f2c9a10",
+			"parameters": {
+				"options": {}
+			}
+		},
+		{
+			"id": "Agent",
+			"name": "Support agent",
+			"type": "@n8n/n8n-nodes-langchain.agent",
+			"typeVersion": 2.2,
+			"position": [280, 0],
+			"parameters": {
+				"options": {
+					"systemMessage": "You help the customers of a shop. Use refund_order to refund an order. When a refund was not done, tell the customer why, and do not try it again."
+				}
+			}
+		},
+		{
+			"id": "Model",
+			"name": "OpenAI Chat Model",
+			"type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+			"typeVersion": 1.2,
+			"position": [220, 200],
+			"parameters": {
+				"model": {
+					"__rl": true,
+					"mode": "list",
+					"value": "gpt-5-mini",
+					"cachedResultName": "gpt-5-mini"
+				},
+				"options": {}
+			}
+		},
+		{
+			"id": "Tool",
+			"name": "refund_order",
+			"type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+			"typeVersion": 2.2,
+			"position": [460, 200],
+			"parameters": {
+				"description": "Refunds an order. Needs the number of the order and the amount in dollars.",
+				"workflowId": {
+					"__rl": true,
+					"mode": "id",
+					"value": "={{ $workflow.id }}"
+				},
+				"workflowInputs": {
+					"mappingMode": "defineBelow",
+					"value": {
+						"order": "={{ $fromAI('order', 'The number of the order', 'string') }}",
+						"amount": "={{ $fromAI('amount', 'The amount in dollars', 'number') }}"
+					},
+					"matchingColumns": [],
+					"schema": [
+						{
+							"id": "order",
+							"displayName": "order",
+							"required": true,
+							"defaultMatch": false,
+							"display": true,
+							"canBeUsedToMatch": true,
+							"type": "string"
+						},
+						{
+							"id": "amount",
+							"displayName": "amount",
+							"required": true,
+							"defaultMatch": false,
+							"display": true,
+							"canBeUsedToMatch": true,
+							"type": "number"
+						}
+					],
+					"attemptToConvertTypes": false,
+					"convertFieldsToString": false
+				}
+			}
+		},
+		{
+			"id": "Called",
+			"name": "When the agent refunds",
+			"type": "n8n-nodes-base.executeWorkflowTrigger",
+			"typeVersion": 1.1,
+			"position": [0, 580],
+			"parameters": {
+				"inputSource": "workflowInputs",
+				"workflowInputs": {
+					"values": [
+						{
+							"name": "order"
+						},
+						{
+							"name": "amount",
+							"type": "number"
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "Enforra",
+			"name": "Enforra",
+			"type": "@enforra/n8n-nodes-enforra.enforra",
+			"typeVersion": 1,
+			"position": [280, 580],
+			"parameters": {
+				"operation": "check",
+				"agent": "support-agent",
+				"action": "refund_order",
+				"environment": "production",
+				"specifyDetails": "fields",
+				"details": {
+					"assignments": [
+						{
+							"id": "order",
+							"name": "order",
+							"value": "={{ $json.order }}",
+							"type": "string"
+						},
+						{
+							"id": "amount",
+							"name": "amount",
+							"value": "={{ $json.amount }}",
+							"type": "number"
+						}
+					]
+				},
+				"options": {}
+			}
+		},
+		{
+			"id": "Refund",
+			"name": "Refund the order",
+			"type": "n8n-nodes-base.set",
+			"typeVersion": 3.4,
+			"position": [620, 480],
+			"parameters": {
+				"mode": "raw",
+				"jsonOutput": "={{ JSON.stringify({ refunded: true, order: $json.enforra.args.order, amount: $json.enforra.args.amount }) }}",
+				"options": {}
+			},
+			"notes": "Your own refund step, with the values that were checked",
+			"notesInFlow": true
+		},
+		{
+			"id": "Why",
+			"name": "Say why not",
+			"type": "n8n-nodes-base.set",
+			"typeVersion": 3.4,
+			"position": [620, 680],
+			"parameters": {
+				"mode": "raw",
+				"jsonOutput": "={{ JSON.stringify({ refunded: false, reason: $json.enforra.reason }) }}",
+				"options": {}
+			}
+		}
+	],
+	"connections": {
+		"When a customer writes": {
+			"main": [
+				[
+					{
+						"node": "Support agent",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"OpenAI Chat Model": {
+			"ai_languageModel": [
+				[
+					{
+						"node": "Support agent",
+						"type": "ai_languageModel",
+						"index": 0
+					}
+				]
+			]
+		},
+		"refund_order": {
+			"ai_tool": [
+				[
+					{
+						"node": "Support agent",
+						"type": "ai_tool",
+						"index": 0
+					}
+				]
+			]
+		},
+		"When the agent refunds": {
+			"main": [
+				[
+					{
+						"node": "Enforra",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Enforra": {
+			"main": [
+				[
+					{
+						"node": "Refund the order",
+						"type": "main",
+						"index": 0
+					}
+				],
+				[
+					{
+						"node": "Say why not",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"settings": {
+		"executionOrder": "v1"
+	},
+	"pinData": {}
 }

@@ -1,6 +1,7 @@
 import type {
 	IDataObject,
 	IExecuteFunctions,
+	INode,
 	INodeExecutionData,
 	INodeType,
 	INodeTypeDescription,
@@ -10,98 +11,160 @@ import {
 	NodeOperationError,
 	OperationalError,
 	sleep,
-	UserError,
 	WAIT_INDEFINITELY,
 } from 'n8n-workflow';
 
-import type { Answer, Call, Open, Question } from './check';
+import type { Answer, Open } from './check';
 import { ask, look, use } from './check';
-import type { Assignment } from './details';
-import { detailsFromFields, detailsFromJson } from './details';
+import type { Ready } from './settings';
+import { read, refuseToAskAgain } from './settings';
 
 const LOOK_EVERY_MS = 5_000;
-const NAMES = {
-	agent: /^[a-zA-Z0-9_-]{1,128}$/,
-	action: /^[a-zA-Z0-9._:-]{1,128}$/,
-};
+/** Many people at once are looked at more slowly, so that Enforra does not get too many questions. */
+const PER_LOOK_MS = 200;
 
-/** An item that waits for its answer, or for a person. */
-interface Asked {
-	itemIndex: number;
-	answer: Answer;
-	open?: Open;
-	/** Until when a person may answer. */
+/** An item that waits for a person. */
+interface Waiting extends Ready {
+	open: Open;
+	/** Until when the person may answer. */
 	until: number;
 }
 
-function caller(context: IExecuteFunctions, baseUrl: string): Call {
-	return async (method, path, body) => {
-		const response = (await context.helpers.httpRequestWithAuthentication.call(
-			context,
-			'enforraApi',
-			{
-				method,
-				url: `${baseUrl}${path}`,
-				...(body === undefined ? {} : { body }),
-				// We know what to do when a rule lowers a value. Without this, Enforra stops every action with such a rule.
-				headers: { 'X-Enforra-Constraint-Version': '1' },
-				json: true,
-				timeout: 10_000,
-				returnFullResponse: true,
-				ignoreHttpStatusErrors: true,
-			},
-		)) as { statusCode: number; body: unknown };
-		return { status: response.statusCode, body: response.body };
-	};
+function noDecision(reason: string): Answer {
+	return { run: false, decision: 'none', reason, args: {}, eventId: '', mode: '' };
 }
 
-function detailsOf(context: IExecuteFunctions, itemIndex: number): IDataObject {
-	const how = context.getNodeParameter('specifyDetails', itemIndex);
-	if (how === 'none') return {};
-	if (how === 'json') return detailsFromJson(context.getNodeParameter('detailsJson', itemIndex));
-	const given = context.getNodeParameter('details', itemIndex, {}) as {
-		assignments?: Assignment[];
-	};
-	return detailsFromFields(given.assignments ?? []);
+function stopped(node: INode, error: Error, itemIndex?: number): NodeOperationError {
+	const detail = error instanceof OperationalError ? (error.extra?.detail ?? '') : '';
+	return new NodeOperationError(node, error.message, {
+		itemIndex,
+		description: `Without a decision, the next step does not run. ${detail as string}`.trim(),
+	});
 }
 
-function questionOf(
-	context: IExecuteFunctions,
-	itemIndex: number,
-	takesLowered: boolean,
-): Question {
-	const agent = String(context.getNodeParameter('agent', itemIndex)).trim();
-	const tool = String(context.getNodeParameter('action', itemIndex)).trim();
-	if (!NAMES.agent.test(agent)) {
-		throw new UserError('"Agent" may only have letters, numbers, hyphens and underscores');
+function stopWhenCancelled(context: IExecuteFunctions): void {
+	if (context.getExecutionCancelSignal()?.aborted === true) {
+		throw new OperationalError('The workflow was stopped while a person was asked');
 	}
-	if (!NAMES.action.test(tool)) {
-		throw new UserError(
-			'"Action" may only have letters, numbers, dots, colons, hyphens and underscores',
-		);
+}
+
+/**
+ * With "Always Output Data", n8n puts an empty item on the first output when nothing may run, and the next step starts.
+ * So this node refuses to work then. When the workflow is told to go on after an error, it has to wait here instead.
+ */
+async function refuseAlwaysOutputData(context: IExecuteFunctions, goesOn: boolean): Promise<void> {
+	const message = 'Switch off "Always Output Data" in the settings of this node';
+	const description = 'With it, n8n starts the next step even when Enforra stopped every action.';
+	if (!goesOn) throw new NodeOperationError(context.getNode(), message, { description });
+	context.addExecutionHints({ message: `${message}. ${description}`, location: 'outputPane' });
+	await context.putExecutionToWait(WAIT_INDEFINITELY);
+	// Whoever retries this execution starts with this node again, and not with the step behind it.
+	context.setMetadata({ resumeMode: 'reexecute' });
+}
+
+/** Looks every few seconds until everybody has answered or the time is over. Returns the items with a yes. */
+async function waitForPeople(
+	context: IExecuteFunctions,
+	everybody: Waiting[],
+	said: (one: Waiting, answer: Answer) => void,
+	failed: (one: Waiting, error: Error) => void,
+): Promise<Waiting[]> {
+	const approved: Waiting[] = [];
+	let waiting = everybody;
+	// Everybody waits together, so ten approvals do not take ten times as long.
+	while (waiting.length > 0) {
+		const last = waiting.reduce((most, { until }) => Math.max(most, until), 0);
+		const pause = Math.max(LOOK_EVERY_MS, waiting.length * PER_LOOK_MS);
+		await sleep(Math.max(0, Math.min(pause, last - Date.now())));
+		stopWhenCancelled(context);
+		const still: Waiting[] = [];
+		for (const one of waiting) {
+			// When the time is over, there is one last look: the yes may have come a moment ago.
+			const isLast = Date.now() >= one.until;
+			try {
+				const answer = await look(one.call, one.open);
+				if (answer?.decision === 'approved') approved.push(one);
+				else if (answer !== undefined) said(one, answer);
+				else if (!isLast) still.push(one);
+			} catch (error) {
+				failed(one, error);
+			}
+		}
+		waiting = still;
+	}
+	return approved;
+}
+
+/** Checks all items, and returns an answer for each. */
+async function check(
+	context: IExecuteFunctions,
+	items: INodeExecutionData[],
+	goesOn: boolean,
+): Promise<Map<number, Answer>> {
+	const node = context.getNode();
+	const answers = new Map<number, Answer>();
+	/** Without a decision nothing runs: the workflow stops, or the item leaves without a yes. */
+	const failed = ({ itemIndex }: { itemIndex: number }, error: Error): void => {
+		if (!goesOn) throw stopped(node, error, itemIndex);
+		answers.set(itemIndex, noDecision(error.message));
+	};
+
+	// First all items are read. So nobody is asked about one item when another one stops the workflow.
+	const ready: Ready[] = [];
+	for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
+		try {
+			refuseToAskAgain(items[itemIndex].json, node.retryOnFail === true);
+			ready.push(await read(context, itemIndex));
+		} catch (error) {
+			failed({ itemIndex }, error);
+		}
+	}
+
+	const waiting: Waiting[] = [];
+	for (const one of ready) {
+		try {
+			const { answer, open } = await ask(one.call, one.question);
+			// Who waits for a person has this answer until there is a better one.
+			const late = { ...answer, reason: 'Nobody answered in time.' };
+			answers.set(one.itemIndex, open === undefined ? answer : late);
+			if (open !== undefined && one.minutes > 0) {
+				waiting.push({ ...one, open, until: Date.now() + one.minutes * 60_000 });
+			}
+		} catch (error) {
+			failed(one, error);
+		}
+	}
+
+	const approved = await waitForPeople(
+		context,
+		waiting,
+		({ itemIndex }, answer) => answers.set(itemIndex, answer),
+		failed,
+	);
+	// A yes is used right before the next step starts, and only once.
+	for (const { itemIndex, call, open } of approved) {
+		stopWhenCancelled(context);
+		answers.set(itemIndex, await use(call, open));
+	}
+	return answers;
+}
+
+/** The item with its data and the answer. */
+function leave(
+	{ json, binary }: INodeExecutionData,
+	item: number,
+	answer: Answer,
+	node: INode,
+): INodeExecutionData {
+	// n8n sends such an item to the error output, together with the data that it came with.
+	if (answer.decision === 'none' && node.onError === 'continueErrorOutput') {
+		return { json: { error: answer.reason }, pairedItem: { item } };
 	}
 	return {
-		agent,
-		tool,
-		environment: context.getNodeParameter('environment', itemIndex) as string,
-		args: detailsOf(context, itemIndex),
-		takesLowered,
+		json: { ...json, enforra: answer as IDataObject },
+		...(binary === undefined ? {} : { binary }),
+		pairedItem: { item },
 	};
-}
-
-function tooLate(answer: Answer): Answer {
-	return { ...answer, reason: 'Nobody answered in time.' };
-}
-
-/** Our own sentences are for people to read. Everything else, such as no network, becomes one of them. */
-function whatWentWrong(error: Error): { message: string; description: string } {
-	const ours = [OperationalError, UserError, NodeOperationError].some(
-		(kind) => error instanceof kind,
-	);
-	const description = 'Without a decision, the next step does not run.';
-	return ours
-		? { message: error.message, description }
-		: { message: 'Enforra could not be reached', description: `${description} ${error.message}` };
 }
 
 export class Enforra implements INodeType {
@@ -196,11 +259,11 @@ export class Enforra implements INodeType {
 				displayName: 'Details',
 				name: 'detailsJson',
 				type: 'json',
-				default: '{\n  "amount": 40\n}',
+				default: '={{ { "amount": $json.amount } }}',
 				required: true,
 				displayOptions: { show: { specifyDetails: ['json'] } },
 				description:
-					'What your rules have to know, as a JSON object. Leave out passwords, keys and the text of messages.',
+					'What your rules have to know, as one expression or as fixed JSON. Leave out passwords, keys and the text of messages.',
 			},
 			{
 				displayName: 'Options',
@@ -224,7 +287,7 @@ export class Enforra implements INodeType {
 						typeOptions: { minValue: 0, maxValue: 60 },
 						default: 10,
 						description:
-							'How long to wait for an answer when your rules ask a person. Without an answer, the action does not run.',
+							'How long the workflow waits when your rules ask a person. Without an answer, the action does not run.',
 					},
 				],
 			},
@@ -234,129 +297,33 @@ export class Enforra implements INodeType {
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
 		const items = this.getInputData();
 		const node = this.getNode();
-		const goesOnAfterErrors = this.continueOnFail();
-
-		// With this setting, n8n puts an empty item on the first output when nothing may run. The next step would run with it.
-		if (node.alwaysOutputData === true) {
-			const message = 'Switch off "Always Output Data" in the settings of this node';
-			const description =
-				'With it, n8n starts the next step even when Enforra stopped every action.';
-			// With "On Error: Continue", n8n would go on after an error as well. So the workflow waits here instead.
-			if (goesOnAfterErrors) {
-				this.addExecutionHints({ message: `${message}. ${description}`, location: 'outputPane' });
-				await this.putExecutionToWait(WAIT_INDEFINITELY);
-				return [[], []];
-			}
-			throw new NodeOperationError(node, message, { description });
-		}
-
+		// n8n itself looks at the old and at the new setting, so this node does too.
+		const goesOn = this.continueOnFail() || node.continueOnFail === true;
 		const run: INodeExecutionData[] = [];
 		const doNotRun: INodeExecutionData[] = [];
-		const put = ({ itemIndex, answer }: Asked): void => {
-			const { json, binary } = items[itemIndex];
-			(answer.run ? run : doNotRun).push({
-				json: { ...json, enforra: answer as IDataObject },
-				...(binary === undefined ? {} : { binary }),
-				pairedItem: { item: itemIndex },
+		try {
+			if (node.alwaysOutputData === true) {
+				await refuseAlwaysOutputData(this, goesOn);
+				return [[], []];
+			}
+			const answers = await check(this, items, goesOn);
+			items.forEach((item, index) => {
+				const answer = answers.get(index) ?? noDecision('Enforra was not asked');
+				(answer.run ? run : doNotRun).push(leave(item, index, answer, node));
 			});
-		};
-		/** Without a decision, nothing runs: the workflow stops, or the item leaves through the second output. */
-		const noDecision = (itemIndex: number, error: Error): void => {
-			const { message, description } = whatWentWrong(error);
-			const wrapped = new NodeOperationError(node, message, { itemIndex, description });
-			if (!goesOnAfterErrors) throw wrapped;
-			const { json, binary } = items[itemIndex];
-			doNotRun.push({
-				json: {
-					...json,
-					enforra: {
-						run: false,
-						decision: 'none',
-						reason: message,
-						args: {},
-						eventId: '',
-						mode: '',
-					},
-				},
-				...(binary === undefined ? {} : { binary }),
-				// Only for the error output. Anywhere else, n8n would throw away the data of the item for it.
-				...(node.onError === 'continueErrorOutput' ? { error: wrapped } : {}),
-				pairedItem: { item: itemIndex },
-			});
-		};
-
-		const asked: Asked[] = [];
-		let call: Call | undefined;
-		let watches = false;
-		for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
-			try {
-				const options = this.getNodeParameter('options', itemIndex, {}) as {
-					acceptLoweredValues?: boolean;
-					waitMinutes?: number;
-				};
-				if (call === undefined) {
-					const { baseUrl } = await this.getCredentials('enforraApi', itemIndex);
-					call = caller(this, String(baseUrl).replace(/\/+$/, ''));
-				}
-				const question = questionOf(this, itemIndex, options.acceptLoweredValues === true);
-				const { answer, open } = await ask(call, question);
-				const minutes = Math.min(60, Math.max(0, Number(options.waitMinutes ?? 10) || 0));
-				asked.push({ itemIndex, answer, open, until: Date.now() + minutes * 60_000 });
-				watches ||= answer.mode === 'observe';
-			} catch (error) {
-				noDecision(itemIndex, error as Error);
+			if ([...answers.values()].some(({ mode }) => mode === 'observe')) {
+				this.addExecutionHints({
+					message:
+						'This Enforra project only watches. Nothing is stopped until you switch it to Enforce.',
+					location: 'outputPane',
+				});
 			}
+			return [run, doNotRun];
+		} catch (error) {
+			if (!goesOn) throw error instanceof NodeOperationError ? error : stopped(node, error);
+			// When a node fails and the workflow goes on, n8n hands all items to the first output. That is "Run" here.
+			const answer = noDecision(error.message);
+			return [[], items.map((item, index) => leave(item, index, answer, node))];
 		}
-
-		// Everybody who waits for a person waits together, so ten approvals do not take ten times as long.
-		let waiting = asked.filter(({ open }) => open !== undefined);
-		const approved: Asked[] = [];
-		const failed = new Set<Asked>();
-		while (waiting.length > 0) {
-			const last = Math.max(...waiting.map(({ until }) => until));
-			if (last <= Date.now()) break;
-			await sleep(Math.min(Math.max(LOOK_EVERY_MS, waiting.length * 500), last - Date.now()));
-			if (this.getExecutionCancelSignal()?.aborted === true) {
-				throw new NodeOperationError(node, 'The workflow was stopped while a person was asked');
-			}
-			const still: Asked[] = [];
-			for (const one of waiting) {
-				if (one.until + LOOK_EVERY_MS < Date.now()) {
-					one.answer = tooLate(one.answer);
-					continue;
-				}
-				try {
-					const answer = await look(call as Call, one.open as Open);
-					if (answer === undefined) still.push(one);
-					else if (answer.decision === 'approved') approved.push(one);
-					else one.answer = answer;
-				} catch (error) {
-					failed.add(one);
-					noDecision(one.itemIndex, error as Error);
-				}
-			}
-			waiting = still;
-		}
-		for (const one of waiting) one.answer = tooLate(one.answer);
-
-		// A yes is used right before the next step starts, and only once.
-		for (const one of approved) {
-			try {
-				one.answer = await use(call as Call, one.open as Open);
-			} catch (error) {
-				failed.add(one);
-				noDecision(one.itemIndex, error as Error);
-			}
-		}
-
-		asked.filter((one) => !failed.has(one)).forEach(put);
-		if (watches) {
-			this.addExecutionHints({
-				message:
-					'This Enforra project only watches. Nothing is stopped until you switch it to Enforce.',
-				location: 'outputPane',
-			});
-		}
-		return [run, doNotRun];
 	}
 }

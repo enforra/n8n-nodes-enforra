@@ -36,9 +36,9 @@ n8n tests the key when you save it. That is not recorded as an action.
 
 **Check** asks Enforra about the next step. The node has two outputs:
 
-| Output | When |
-| --- | --- |
-| **Run** | Your rules allow it, or a person has said yes |
+| Output         | When                                                                 |
+| -------------- | -------------------------------------------------------------------- |
+| **Run**        | Your rules allow it, or a person has said yes                        |
 | **Do Not Run** | Your rules stop it, a person has said no, or nobody answered in time |
 
 Each item keeps its data and gets one more field, `enforra`:
@@ -60,12 +60,15 @@ Each item keeps its data and gets one more field, `enforra`:
 
 ### In front of any step
 
-1. Add the **Enforra** node before the step, and connect its output **Run** to it.
+1. Add the **Enforra** node before the step. Connect its output **Run** directly to the step, in the same workflow.
 2. **Agent** is the name of your agent or workflow in Enforra, such as `support-agent`.
 3. **Action** is what the next step does, such as `refund_order`. Always use the same name, because your rules look for it.
 4. **Details** are what your rules have to know, such as `amount`. Choose the type **Number** for numbers, or no rule can compare them.
+5. In your step, take the values from `enforra.args`, such as `{{ $json.enforra.args.amount }}`. These are the values that were checked.
 
 A new project in Enforra only watches, so nothing is stopped at first. When your rules are ready, switch it to **Enforce**.
+
+With **Using JSON**, write the details as one expression: `{{ { "amount": $json.amount } }}`. A text with several `{{ }}` inside is refused, because a value such as an order number could then change the amount.
 
 ### In front of a tool of an AI agent
 
@@ -78,7 +81,11 @@ The agent waits while a person decides. When the answer is no, it reads the reas
 
 ### When your rules ask a person
 
-People answer in Enforra, in Slack, in Microsoft Teams, by email or on a phone. The node looks every five seconds, for ten minutes at most. **Options > Wait for a Person** changes that, up to an hour. A yes counts once: the same approval never runs a step twice.
+People answer in Enforra, also on a phone, or right in Slack. Emails and messages in Microsoft Teams bring them to Enforra.
+
+The node looks about every five seconds, for ten minutes at most. **Options > Wait for a Person** changes that, up to an hour. The workflow keeps running while it waits, so a time limit in its settings has to be longer.
+
+Enforra accepts each yes only once. n8n itself can still run a step again with an old yes: when you retry a failed execution, or press **Execute step**.
 
 ### When a rule lowers a value
 
@@ -88,11 +95,18 @@ A rule can say "at most 100 rows" and lower the value in place of stopping the s
 
 Without a decision, the step does not run. That is true when Enforra cannot be reached, when the key is wrong, and when a detail has no value:
 
-- By default, the workflow stops with an error.
+- By default, the workflow stops with an error. All items are read before anybody is asked.
 - With **Settings > On Error > Continue**, the item leaves through **Do Not Run**, and `enforra.reason` says why.
-- **Settings > Always Output Data** has to stay off. With it, n8n starts the next step even when nothing may run, so the node refuses to work.
+- With **Continue (using error output)**, it leaves through the output **Error**.
 
-Two things in n8n go around every check, and are meant to: a node that you deactivate, and pinned data in a test.
+When Enforra is only busy, the node tries again by itself for a few seconds. So you do not need **Retry On Fail**, which can ask a person twice.
+
+What can go around a check in n8n:
+
+- **Settings > Always Output Data** has to stay off. With it, n8n starts the next step even when nothing may run, so the node refuses to work.
+- A **Merge** node between **Run** and your step can start the step without a yes.
+- A workflow of its own that only does the check can hand both outputs back in one list. Put the step into the same workflow, or look at `enforra.run` before it.
+- A node that you deactivate lets everything through, and so does pinned data in a test.
 
 ## What is sent
 

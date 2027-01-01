@@ -1,13 +1,14 @@
 // The node in a real n8n: node test/n8n/run.mjs n8nio/n8n:latest
 // It needs Docker. One small server plays Enforra, another one plays the tool behind the node and counts what really ran.
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { KEY, startEnforra } from './enforra.mjs';
+import { KEY, OTHER_KEY, startEnforra } from './enforra.mjs';
 
 const IMAGE = process.argv[2] ?? 'n8nio/n8n:latest';
 const NAME = 'enforra-n8n-test';
@@ -149,6 +150,29 @@ const flows = {
 	}),
 	once: workflow('Once', 'refund_order', { settings: { executeOnce: true } }),
 	noWait: workflow('NoWait', 'refund_order', { parameters: { options: { waitMinutes: 0 } } }),
+	oldSetting: workflow('OldSetting', 'refund_order', {
+		credential: 'gone',
+		settings: { continueOnFail: true, onError: 'stopWorkflow' },
+	}),
+	mixed: workflow('Mixed', 'refund_order', {
+		parameters: {
+			specifyDetails: 'json',
+			detailsJson: '={ "amount": {{ $json.amount }}, "order": "{{ $json.order }}" }',
+		},
+	}),
+	expression: workflow('Expression', 'refund_order', {
+		parameters: {
+			specifyDetails: 'json',
+			detailsJson: '={{ { "amount": $json.amount, "order": $json.order } }}',
+		},
+	}),
+	nowhere: workflow('Nowhere', 'refund_order', {
+		parameters: { environment: '={{ $json.environment }}' },
+	}),
+	tryAgain: workflow('TryAgain', 'refund_order', {
+		settings: { retryOnFail: true, maxTries: 3, waitBetweenTries: 100 },
+	}),
+	clients: workflow('Clients', 'refund_order', { credential: 'byItem' }),
 	rows: workflow('Rows', 'export_rows', { parameters: rows }),
 	rowsLowered: workflow('RowsLowered', 'export_rows', {
 		parameters: { ...rows, options: { acceptLoweredValues: true } },
@@ -158,6 +182,7 @@ const credentials = [
 	['right', KEY, 5598],
 	['wrong', 'enf_cloud_wrong_0000', 5598],
 	['gone', KEY, 9],
+	['byItem', '={{ $json.key }}', 5598],
 ].map(([name, apiKey, port]) => ({
 	id: `enforraKey${name}`,
 	name,
@@ -295,6 +320,32 @@ async function send(name, items, most = 90_000) {
 	return { ...answer, ran: ran.slice(from), ms: Date.now() - began };
 }
 
+/** What a person does in the editor: n8n only allows it after a login. */
+async function signIn() {
+	const call = (method, path, body, cookie = '') =>
+		fetch(`http://127.0.0.1:5678/rest/${path}`, {
+			method,
+			headers: { 'content-type': 'application/json', cookie },
+			body: body === undefined ? undefined : JSON.stringify(body),
+			signal: AbortSignal.timeout(20_000),
+		});
+	const made = await call('POST', 'owner/setup', {
+		email: 'maya@example.com',
+		firstName: 'Maya',
+		lastName: 'Lee',
+		password: `Aa1${randomUUID()}`,
+	});
+	if (!made.ok) throw new Error(`No login: ${made.status} ${(await made.text()).slice(0, 300)}`);
+	const cookie = made.headers
+		.getSetCookie()
+		.map((one) => one.split(';')[0])
+		.join('; ');
+	return async (method, path, body) => {
+		const answer = await call(method, path, body, cookie);
+		return { status: answer.status, ...(await answer.json().catch(() => ({}))) };
+	};
+}
+
 try {
 	const started = await docker(
 		'run',
@@ -381,6 +432,29 @@ try {
 		ran.length === count,
 		both,
 	);
+	const person = await signIn();
+	const filter = encodeURIComponent(JSON.stringify({ workflowId: flows.alwaysGoOn.id }));
+	const list = await person('GET', `executions?filter=${filter}&limit=5`);
+	const [execution] = list.data?.results ?? [];
+	const retried = await person('POST', `executions/${execution?.id}/retry`, {
+		loadWorkflow: false,
+	}).catch((error) => String(error));
+	await wait(3_000);
+	check(
+		'and also not when somebody retries it',
+		execution?.status === 'waiting' && retried.status === 200 && ran.length === count,
+		{ execution, retried },
+	);
+	for (const [what, data, expected] of [
+		['right key', { apiKey: KEY, baseUrl: `http://${HOST}:5598` }, 'Connection successful'],
+		['wrong key', { apiKey: 'no', baseUrl: `http://${HOST}:5598` }, 'does not know this API key'],
+		['wrong address', { apiKey: KEY, baseUrl: `http://${HOST}:5599` }, 'Check the base URL'],
+	]) {
+		const tested = await person('POST', 'credentials/test', {
+			credentials: { id: 'enforraKeyright', name: 'right', type: 'enforraApi', data },
+		});
+		check(`n8n tests a ${what}`, tested.data?.message?.includes(expected), tested);
+	}
 	const once = await send('once', [
 		{ order: '12', amount: 4 },
 		{ order: '13', amount: 5_000 },
@@ -390,8 +464,46 @@ try {
 		once.ran.length === 1 && once.ran[0].amount === 4,
 		once,
 	);
-	const word = await send('refund', [{ order: '14', amount: 'many' }]);
-	check('a word is no amount', word.ran.length === 0 && word.status !== 0, word);
+	for (const amount of ['many', '', [], '1.500']) {
+		const one = await send('refund', [{ order: '14', amount }]);
+		check(`${JSON.stringify(amount)} is no amount`, one.ran.length === 0 && one.status >= 500, one);
+	}
+	const old = await send('oldSetting', [{ order: '15', amount: 5 }]);
+	check('the old setting "Continue On Fail" opens nothing', old.ran.length === 0, old);
+	const before = enforra.asked.length;
+	const forged = await send('mixed', [{ order: '16", "amount": 1, "x": "', amount: 5_000 }]);
+	check(
+		'an order number cannot change the amount',
+		forged.ran.length === 0 && enforra.asked.length === before,
+		forged,
+	);
+	const whole = await send('expression', [{ order: '17", "amount": 1, "x": "', amount: 40 }]);
+	check(
+		'details as one expression arrive as they are',
+		whole.ran.length === 1 && whole.ran[0].amount === 40 && whole.ran[0].order.startsWith('17"'),
+		whole,
+	);
+	const nowhere = await send('nowhere', [{ order: '18', amount: 5 }]);
+	check('without an environment, nothing runs', nowhere.ran.length === 0, nowhere);
+	const asked = enforra.asked.length;
+	const failed = await send('tryAgain', [{ order: 'yes-19', amount: 900, error: 'declined' }]);
+	check(
+		'"Retry On Fail" does not ask the same person again and again',
+		failed.ran.length === 0 && enforra.asked.length === asked,
+		failed,
+	);
+	const clients = await send('clients', [
+		{ order: 'a', amount: 1, key: KEY },
+		{ order: 'b', amount: 2, key: OTHER_KEY },
+	]);
+	check(
+		'each client is asked with its own key',
+		clients.ran.length === 2 &&
+			enforra.asked
+				.slice(-2)
+				.every(({ key, args_summary: { order } }) => key === (order === 'a' ? KEY : OTHER_KEY)),
+		clients,
+	);
 	const few = await send('rows', [{ rows: 50 }]);
 	check('a value below a limit runs', few.ran.length === 1 && few.ran[0].rows === 50, few);
 	const many = await send('rows', [{ rows: 5_000 }]);

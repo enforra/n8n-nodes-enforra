@@ -4,6 +4,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 
 export const KEY = 'enf_cloud_test_0000';
+/** The key of another client. */
+export const OTHER_KEY = 'enf_cloud_other_0000';
 
 /** The person who is asked: an order that begins with "yes" is approved, one with "no" is declined, all others wait. */
 function person(order) {
@@ -13,6 +15,7 @@ function person(order) {
 
 export function startEnforra(port) {
 	const events = new Map();
+	const asked = [];
 
 	function decide({ tool_name: tool, args_summary: args }, lowers) {
 		const id = randomUUID();
@@ -51,9 +54,12 @@ export function startEnforra(port) {
 		for await (const part of request) text += part;
 		const body = JSON.parse(text || '{}');
 		const [, , , id, step] = request.url.split('/');
-		if (request.headers.authorization !== `Bearer ${KEY}`) return send(401, 'Unauthorized');
-		if (id === undefined)
+		const key = request.headers.authorization?.replace('Bearer ', '');
+		if (![KEY, OTHER_KEY].includes(key)) return send(401, 'Unauthorized');
+		if (id === undefined) {
+			asked.push({ key, ...body });
 			return send(201, decide(body, request.headers['x-enforra-constraint-version'] === '1'));
+		}
 		const event = events.get(id);
 		if (event === undefined) return send(404, 'Runtime event not found.');
 		if (step === 'status')
@@ -72,5 +78,9 @@ export function startEnforra(port) {
 		return send(200, { claimed: true });
 	});
 	server.listen(port);
-	return { server, used: () => [...events.values()].filter(({ claimed }) => claimed).length };
+	return {
+		server,
+		asked,
+		used: () => [...events.values()].filter(({ claimed }) => claimed).length,
+	};
 }

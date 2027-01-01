@@ -55,16 +55,26 @@ export class EnforraApi implements ICredentialType {
 			ignoreHttpStatusErrors: true,
 		},
 		// "Not found" is the right answer here, so everything else that is not a success is named.
-		rules: [401, 403, 429, 500, 502, 503].map((value) => ({
-			type: 'responseSuccessBody' as const,
-			properties: {
-				key: 'status',
-				value,
-				message:
-					value === 401
-						? 'Enforra does not know this API key'
-						: `Enforra answered with an error (${value}). Try again in a minute.`,
+		rules: [
+			...[401, 403, 429, 500, 502, 503].map((value) => ({
+				type: 'responseSuccessBody' as const,
+				properties: {
+					key: 'status',
+					value,
+					message:
+						value === 401
+							? 'Enforra does not know this API key'
+							: `Enforra answered with an error (${value}). Try again in a minute.`,
+				},
+			})),
+			{
+				type: 'responseSuccessBody',
+				properties: {
+					key: 'status',
+					value: undefined,
+					message: 'This does not answer like Enforra. Check the base URL.',
+				},
 			},
-		})),
+		],
 	};
 }
