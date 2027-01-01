@@ -585,19 +585,21 @@ try {
 			}),
 			signal: AbortSignal.timeout(90_000),
 		});
-		return `${answer.status} ${(await answer.text()).replaceAll('\\', '')}`;
+		const text = await answer.text();
+		if (!answer.ok) return `${answer.status} ${text}`;
+		return String(JSON.parse(text).output).replace(/\s+/g, ' ');
 	};
 	const cheap = await chat(1041);
 	check(
 		'the example for n8n Cloud: the agent refunds a small order',
-		cheap.includes('"refunded":true') && cheap.includes('"amount":24'),
+		/"refunded": true/.test(cheap) && /"amount": 24\b/.test(cheap),
 		cheap,
 	);
 	enforra.answers.set('1042', 'rejected');
 	const declined = await chat(1042);
 	check(
 		'the example for n8n Cloud: a large one is not refunded after a no',
-		declined.includes('"refunded":false') && declined.includes('A person said no'),
+		/"refunded": false/.test(declined) && /A person said no/.test(declined),
 		declined,
 	);
 	enforra.answers.set('1042', 'approved');
@@ -605,7 +607,7 @@ try {
 	const agreed = await chat(1042);
 	check(
 		'the example for n8n Cloud: a large one is refunded once after a yes',
-		agreed.includes('"refunded":true') && enforra.used() === usedOnce + 1,
+		/"refunded": true/.test(agreed) && enforra.used() === usedOnce + 1,
 		agreed,
 	);
 } catch (error) {
