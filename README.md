@@ -99,7 +99,7 @@ Without a decision, the step does not run. That is true when Enforra cannot be r
 - With **Settings > On Error > Continue**, the item leaves through **Do Not Run**, and `enforra.reason` says why.
 - With **Continue (using error output)**, it leaves through the output **Error**.
 
-When Enforra is only busy, the node tries again by itself for a few seconds. So you do not need **Retry On Fail**, which can ask a person twice.
+When Enforra is only busy, the node tries again by itself for about a minute. So you do not need **Retry On Fail**, which can ask a person twice.
 
 What can go around a check in n8n:
 

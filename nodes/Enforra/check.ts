@@ -43,10 +43,11 @@ const MAY_RUN = ['allow', 'log_only'];
 const DECISIONS = [...MAY_RUN, 'block', 'require_approval'];
 const DIGEST = /^[a-f0-9]{64}$/;
 
-/** Enforra is busy, or just starts again. A few seconds later it answers. */
+/** Enforra is busy, or just starts again. A little later it answers. */
 const BUSY = [429, 502, 503, 504];
 const NOTHING = 0;
-const PAUSES = [1_000, 3_000, 6_000];
+/** Together a bit more than a minute, because Enforra counts by the minute how much a key asks. */
+const PAUSES = [1_000, 3_000, 6_000, 10_000, 20_000, 25_000];
 
 function isRecord(value: unknown): value is IDataObject {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -87,7 +88,7 @@ function failure(given: Given): OperationalError {
 	return new OperationalError(problem(given), { extra });
 }
 
-/** Calls again for a few seconds, as long as one of these answers comes back. */
+/** Calls again for about a minute, as long as one of these answers comes back. */
 async function patiently(call: () => Promise<Given>, again: number[]): Promise<Given> {
 	for (const pause of PAUSES) {
 		const given = await call();
