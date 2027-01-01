@@ -9,6 +9,10 @@ on:
     # Once a week, so that we hear about it when a new n8n changes something
     - cron: '0 6 * * 1'
   workflow_dispatch:
+    inputs:
+      package:
+        description: Test a package from npm, such as @enforra/n8n-nodes-enforra@0.1.0
+        type: string
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -58,3 +62,5 @@ jobs:
 
       - name: Play the cases
         run: node test/n8n/run.mjs n8nio/n8n:${{ matrix.version }}
+        env:
+          PACKAGE: ${{ inputs.package }}

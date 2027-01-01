@@ -1,5 +1,6 @@
 // The node in a real n8n: node test/n8n/run.mjs n8nio/n8n:latest
 // It needs Docker. One small server plays Enforra, another one plays the tool behind the node and counts what really ran.
+// With PACKAGE=@enforra/n8n-nodes-enforra@0.1.0, n8n installs the node from npm, like a customer does.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { KEY, OTHER_KEY, startEnforra } from './enforra.mjs';
 
 const IMAGE = process.argv[2] ?? 'n8nio/n8n:latest';
+const PACKAGE = process.env.PACKAGE ?? '';
+const NODE_TYPE = PACKAGE === '' ? 'CUSTOM.enforra' : `${PACKAGE.replace(/(.)@.*$/, '$1')}.enforra`;
 const NAME = 'enforra-n8n-test';
 const HOST = 'host.docker.internal';
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -92,7 +95,7 @@ function workflow(name, action, { parameters = {}, settings = {}, credential = '
 					options: { waitMinutes: 1 },
 					...parameters,
 				}),
-				type: process.env.NODE_TYPE ?? 'CUSTOM.enforra',
+				type: NODE_TYPE,
 				credentials: { enforraApi: { id: `enforraKey${credential}`, name: credential } },
 				...settings,
 			},
@@ -282,7 +285,9 @@ const settings = {
 	N8N_ENCRYPTION_KEY: 'only-for-this-test',
 	N8N_DIAGNOSTICS_ENABLED: 'false',
 	N8N_VERSION_NOTIFICATIONS_ENABLED: 'false',
-	N8N_CUSTOM_EXTENSIONS: '/enforra',
+	...(PACKAGE === ''
+		? { N8N_CUSTOM_EXTENSIONS: '/enforra' }
+		: { N8N_UNVERIFIED_PACKAGES_ENABLED: 'true' }),
 };
 const flags = [
 	...Object.entries(settings).flatMap(([name, value]) => ['-e', `${name}=${value}`]),
@@ -292,8 +297,7 @@ const flags = [
 	`${NAME}:/home/node/.n8n`,
 	'-v',
 	`${given}:/given:ro`,
-	'-v',
-	`${join(ROOT, 'dist')}:/enforra:ro`,
+	...(PACKAGE === '' ? ['-v', `${join(ROOT, 'dist')}:/enforra:ro`] : []),
 ];
 
 async function ready() {
@@ -327,7 +331,7 @@ async function signIn() {
 			method,
 			headers: { 'content-type': 'application/json', cookie },
 			body: body === undefined ? undefined : JSON.stringify(body),
-			signal: AbortSignal.timeout(20_000),
+			signal: AbortSignal.timeout(path === 'community-packages' ? 180_000 : 20_000),
 		});
 	const made = await call('POST', 'owner/setup', {
 		email: 'maya@example.com',
@@ -359,6 +363,13 @@ try {
 	);
 	if (started.code !== 0) throw new Error(started.out);
 	await ready();
+	const person = await signIn();
+	if (PACKAGE !== '') {
+		const installed = await person('POST', 'community-packages', { name: PACKAGE });
+		if (installed.status !== 200) throw new Error(`Not installed: ${JSON.stringify(installed)}`);
+		const [{ name, type } = {}] = installed.data.installedNodes;
+		check('n8n installs the node from npm', type === NODE_TYPE && name === 'Enforra', installed);
+	}
 	// n8n 3 only takes credentials after its first start, because that is when it makes its key.
 	const steps = [
 		['import:credentials', '--input=/given/credentials.json'],
@@ -432,7 +443,6 @@ try {
 		ran.length === count,
 		both,
 	);
-	const person = await signIn();
 	const filter = encodeURIComponent(JSON.stringify({ workflowId: flows.alwaysGoOn.id }));
 	const list = await person('GET', `executions?filter=${filter}&limit=5`);
 	const [execution] = list.data?.results ?? [];
