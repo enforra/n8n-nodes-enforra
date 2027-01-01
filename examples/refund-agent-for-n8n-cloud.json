@@ -10,7 +10,7 @@
 			"parameters": {
 				"content": "## Let an AI agent refund small amounts, and ask a person before large ones\n\nA support agent answers customers and can refund orders. Small refunds go out at once. Before a large one, a person says yes or no, in Slack or on the phone. The limit is a rule and not a sentence in the prompt, so nobody can talk the agent out of it.\n\n### How it works\n1. The agent looks up the order and calls the tool **refund_order**.\n2. The tool first asks Enforra, with the order and the amount.\n3. Your rules let the refund run, stop it, or ask a person. The tool waits up to ten minutes for an answer.\n4. A yes counts once. After a no, or without an answer, the agent tells the customer why.\n5. When Enforra cannot be reached, nothing is refunded.\n\n### Setup\n1. Make a free account at [enforra.com](https://enforra.com) and create a key under **Admin > API Keys**.\n2. In n8n, add a credential of the type **Header Auth**: the name is `Authorization`, the value is `Bearer`, a space and your key. Choose it in the three nodes that call Enforra.\n3. Choose your model and its credential in **OpenAI Chat Model**.\n4. In Enforra, add two rules for `refund_order`: allow it, and ask a person when `amount` is above 50. Then switch the project to **Enforce**, because a new project only watches.\n5. Open the chat and ask for a refund of order 1041 (24 dollars), and then of order 1042 (640 dollars).\n6. Put your own step in place of **Refund the order**.\n\n### Customization\nThe same check works for emails, deletions and payments. Change the action in **Your names in Enforra** and the last step.",
 				"width": 520,
-				"height": 1180
+				"height": 740
 			}
 		},
 		{
