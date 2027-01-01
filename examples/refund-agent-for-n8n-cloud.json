@@ -1,0 +1,721 @@
+{
+	"name": "Let an AI agent refund small amounts, and ask a person before large ones",
+	"nodes": [
+		{
+			"id": "Overview",
+			"name": "Overview",
+			"type": "n8n-nodes-base.stickyNote",
+			"typeVersion": 1,
+			"position": [0, 0],
+			"parameters": {
+				"content": "## Let an AI agent refund small amounts, and ask a person before large ones\n\nA support agent answers customers and can refund orders. Small refunds go out at once. Before a large one, a person says yes or no, in Slack or on the phone. The limit is a rule and not a sentence in the prompt, so nobody can talk the agent out of it.\n\n### How it works\n1. The agent looks up the order and calls the tool **refund_order**.\n2. The tool first asks Enforra, with the order and the amount.\n3. Your rules let the refund run, stop it, or ask a person. The tool waits up to ten minutes for an answer.\n4. A yes counts once. After a no, or without an answer, the agent tells the customer why.\n5. When Enforra cannot be reached, nothing is refunded.\n\n### Setup\n1. Make a free account at [enforra.com](https://enforra.com) and create a key under **Admin > API Keys**.\n2. In n8n, add a credential of the type **Header Auth**: the name is `Authorization`, the value is `Bearer`, a space and your key. Choose it in the three nodes that call Enforra.\n3. Choose your model and its credential in **OpenAI Chat Model**.\n4. In Enforra, add two rules for `refund_order`: allow it, and ask a person when `amount` is above 50. Then switch the project to **Enforce**, because a new project only watches.\n5. Open the chat and ask for a refund of order 1041 (24 dollars), and then of order 1042 (640 dollars).\n6. Put your own step in place of **Refund the order**.\n\n### Customization\nThe same check works for emails, deletions and payments. Change the action in **Your names in Enforra** and the last step.",
+				"width": 520,
+				"height": 1180
+			}
+		},
+		{
+			"id": "Section 1",
+			"name": "Section 1",
+			"type": "n8n-nodes-base.stickyNote",
+			"typeVersion": 1,
+			"position": [560, 0],
+			"parameters": {
+				"content": "## 1. The agent\nIt looks up an order and asks for the refund. The orders in **look_up_order** are made up: put your own shop there.",
+				"width": 900,
+				"height": 560,
+				"color": 7
+			}
+		},
+		{
+			"id": "Section 2",
+			"name": "Section 2",
+			"type": "n8n-nodes-base.stickyNote",
+			"typeVersion": 1,
+			"position": [560, 600],
+			"parameters": {
+				"content": "## 2. Ask Enforra first\nYour rules decide. The agent cannot leave this check out, because it is inside of the tool.",
+				"width": 1000,
+				"height": 400,
+				"color": 7
+			}
+		},
+		{
+			"id": "Section 3",
+			"name": "Section 3",
+			"type": "n8n-nodes-base.stickyNote",
+			"typeVersion": 1,
+			"position": [1600, 860],
+			"parameters": {
+				"content": "## 3. Wait for a person\nLooks every five seconds, for ten minutes at most. A yes can be used once.",
+				"width": 1160,
+				"height": 560,
+				"color": 7
+			}
+		},
+		{
+			"id": "Section 4",
+			"name": "Section 4",
+			"type": "n8n-nodes-base.stickyNote",
+			"typeVersion": 1,
+			"position": [2800, 600],
+			"parameters": {
+				"content": "## 4. Refund, or say why not\nThe values come from the answer, so they are the ones that were checked.",
+				"width": 560,
+				"height": 820,
+				"color": 7
+			}
+		},
+		{
+			"id": "Warning",
+			"name": "Warning",
+			"type": "n8n-nodes-base.stickyNote",
+			"typeVersion": 1,
+			"position": [960, 1020],
+			"parameters": {
+				"content": "**Keep \"Always Output Data\" and \"On Error: Continue\" off** in the nodes of the tool. They let the next step start without a yes.",
+				"width": 380,
+				"height": 120,
+				"color": 3
+			}
+		},
+		{
+			"id": "Chat",
+			"name": "When a customer writes",
+			"type": "@n8n/n8n-nodes-langchain.chatTrigger",
+			"typeVersion": 1.1,
+			"position": [620, 160],
+			"webhookId": "5b0d6c1e-3f2a-4c55-8f0e-7a1c9d2e4b63",
+			"parameters": {
+				"options": {}
+			}
+		},
+		{
+			"id": "Agent",
+			"name": "Support agent",
+			"type": "@n8n/n8n-nodes-langchain.agent",
+			"typeVersion": 2.2,
+			"position": [900, 160],
+			"parameters": {
+				"options": {
+					"systemMessage": "You help the customers of an online shop.\n- Look up the order before you refund it, and refund what was paid for it, not more.\n- Use refund_order for every refund. Only say that a refund is done when the tool says so.\n- When a refund was not done, tell the customer why in one friendly sentence, and do not try it again."
+				}
+			}
+		},
+		{
+			"id": "Model",
+			"name": "OpenAI Chat Model",
+			"type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+			"typeVersion": 1.2,
+			"position": [780, 400],
+			"parameters": {
+				"model": {
+					"__rl": true,
+					"mode": "list",
+					"value": "gpt-5-mini",
+					"cachedResultName": "gpt-5-mini"
+				},
+				"options": {}
+			}
+		},
+		{
+			"id": "Memory",
+			"name": "Remember the conversation",
+			"type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+			"typeVersion": 1.3,
+			"position": [940, 400],
+			"parameters": {
+				"contextWindowLength": 10
+			}
+		},
+		{
+			"id": "Lookup",
+			"name": "look_up_order",
+			"type": "@n8n/n8n-nodes-langchain.toolCode",
+			"typeVersion": 1.3,
+			"position": [1100, 400],
+			"parameters": {
+				"description": "Looks up an order. Needs the number of the order, and returns what was bought and what was paid in dollars.",
+				"jsCode": "// Made-up orders. Ask your own shop here instead.\nconst orders = {\n  1041: { item: 'Desk lamp', paid: 24 },\n  1042: { item: 'Standing desk', paid: 640 },\n};\nconst number = String(query).match(/\\d+/)?.[0];\nreturn JSON.stringify(orders[number] ?? { error: 'There is no order with this number.' });"
+			}
+		},
+		{
+			"id": "Tool",
+			"name": "refund_order",
+			"type": "@n8n/n8n-nodes-langchain.toolWorkflow",
+			"typeVersion": 2.2,
+			"position": [1260, 400],
+			"parameters": {
+				"description": "Refunds an order. Needs the number of the order and the amount in dollars.",
+				"workflowId": {
+					"__rl": true,
+					"mode": "id",
+					"value": "={{ $workflow.id }}"
+				},
+				"workflowInputs": {
+					"mappingMode": "defineBelow",
+					"value": {
+						"order": "={{ $fromAI('order', 'The number of the order', 'string') }}",
+						"amount": "={{ $fromAI('amount', 'The amount in dollars', 'number') }}"
+					},
+					"matchingColumns": [],
+					"schema": [
+						{
+							"id": "order",
+							"displayName": "order",
+							"required": true,
+							"defaultMatch": false,
+							"display": true,
+							"canBeUsedToMatch": true,
+							"type": "string"
+						},
+						{
+							"id": "amount",
+							"displayName": "amount",
+							"required": true,
+							"defaultMatch": false,
+							"display": true,
+							"canBeUsedToMatch": true,
+							"type": "number"
+						}
+					],
+					"attemptToConvertTypes": false,
+					"convertFieldsToString": false
+				}
+			}
+		},
+		{
+			"id": "Called",
+			"name": "When the agent wants a refund",
+			"type": "n8n-nodes-base.executeWorkflowTrigger",
+			"typeVersion": 1.1,
+			"position": [620, 800],
+			"parameters": {
+				"inputSource": "workflowInputs",
+				"workflowInputs": {
+					"values": [
+						{
+							"name": "order"
+						},
+						{
+							"name": "amount",
+							"type": "number"
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "Names",
+			"name": "Your names in Enforra",
+			"type": "n8n-nodes-base.set",
+			"typeVersion": 3.4,
+			"position": [860, 800],
+			"parameters": {
+				"assignments": {
+					"assignments": [
+						{
+							"id": "agent",
+							"name": "agent",
+							"value": "support-agent",
+							"type": "string"
+						},
+						{
+							"id": "action",
+							"name": "action",
+							"value": "refund_order",
+							"type": "string"
+						},
+						{
+							"id": "environment",
+							"name": "environment",
+							"value": "production",
+							"type": "string"
+						}
+					]
+				},
+				"includeOtherFields": true,
+				"options": {}
+			}
+		},
+		{
+			"id": "Ask Enforra",
+			"name": "Ask Enforra",
+			"type": "n8n-nodes-base.httpRequest",
+			"typeVersion": 4.2,
+			"position": [1100, 800],
+			"parameters": {
+				"method": "POST",
+				"url": "https://api.enforra.com/v1/decide",
+				"authentication": "genericCredentialType",
+				"genericAuthType": "httpHeaderAuth",
+				"sendHeaders": true,
+				"headerParameters": {
+					"parameters": [
+						{
+							"name": "X-Enforra-Constraint-Version",
+							"value": "1"
+						}
+					]
+				},
+				"sendBody": true,
+				"specifyBody": "json",
+				"jsonBody": "={{ JSON.stringify({ agent_key: $json.agent, tool_name: $json.action, args_summary: { order: $json.order, amount: $json.amount }, context: { environment: $json.environment } }) }}",
+				"options": {
+					"timeout": 10000
+				}
+			}
+		},
+		{
+			"id": "May it run?",
+			"name": "May it run?",
+			"type": "n8n-nodes-base.if",
+			"typeVersion": 2.2,
+			"position": [1340, 800],
+			"parameters": {
+				"conditions": {
+					"options": {
+						"caseSensitive": true,
+						"leftValue": "",
+						"typeValidation": "strict",
+						"version": 2
+					},
+					"conditions": [
+						{
+							"id": "c1",
+							"leftValue": "={{ $json.should_execute }}",
+							"rightValue": "",
+							"operator": {
+								"type": "boolean",
+								"operation": "true",
+								"singleValue": true
+							}
+						}
+					],
+					"combinator": "and"
+				},
+				"options": {}
+			}
+		},
+		{
+			"id": "Does a person decide?",
+			"name": "Does a person decide?",
+			"type": "n8n-nodes-base.if",
+			"typeVersion": 2.2,
+			"position": [1660, 1060],
+			"parameters": {
+				"conditions": {
+					"options": {
+						"caseSensitive": true,
+						"leftValue": "",
+						"typeValidation": "strict",
+						"version": 2
+					},
+					"conditions": [
+						{
+							"id": "c1",
+							"leftValue": "={{ $json.decision }}",
+							"rightValue": "require_approval",
+							"operator": {
+								"type": "string",
+								"operation": "equals"
+							}
+						}
+					],
+					"combinator": "and"
+				},
+				"options": {}
+			}
+		},
+		{
+			"id": "Wait",
+			"name": "Wait 5 seconds",
+			"type": "n8n-nodes-base.wait",
+			"typeVersion": 1.1,
+			"position": [1880, 1060],
+			"webhookId": "0e6b6a52-7c0d-4f0e-9a57-2f1d8c3b5a90",
+			"parameters": {
+				"amount": 5
+			}
+		},
+		{
+			"id": "Look for an answer",
+			"name": "Look for an answer",
+			"type": "n8n-nodes-base.httpRequest",
+			"typeVersion": 4.2,
+			"position": [2100, 1060],
+			"parameters": {
+				"method": "GET",
+				"url": "=https://api.enforra.com/v1/decide/{{ $('Ask Enforra').item.json.runtime_event_id }}/status",
+				"authentication": "genericCredentialType",
+				"genericAuthType": "httpHeaderAuth",
+				"sendHeaders": true,
+				"headerParameters": {
+					"parameters": [
+						{
+							"name": "X-Enforra-Constraint-Version",
+							"value": "1"
+						}
+					]
+				},
+				"options": {
+					"timeout": 10000
+				}
+			}
+		},
+		{
+			"id": "Did a person say yes?",
+			"name": "Did a person say yes?",
+			"type": "n8n-nodes-base.if",
+			"typeVersion": 2.2,
+			"position": [2320, 1060],
+			"parameters": {
+				"conditions": {
+					"options": {
+						"caseSensitive": true,
+						"leftValue": "",
+						"typeValidation": "strict",
+						"version": 2
+					},
+					"conditions": [
+						{
+							"id": "c1",
+							"leftValue": "={{ $json.approved }}",
+							"rightValue": "",
+							"operator": {
+								"type": "boolean",
+								"operation": "true",
+								"singleValue": true
+							}
+						},
+						{
+							"id": "c2",
+							"leftValue": "={{ $json.approval_binding_digest }}",
+							"rightValue": "={{ $('Ask Enforra').item.json.approval_binding_digest }}",
+							"operator": {
+								"type": "string",
+								"operation": "equals"
+							}
+						}
+					],
+					"combinator": "and"
+				},
+				"options": {}
+			}
+		},
+		{
+			"id": "Is it still open?",
+			"name": "Is it still open?",
+			"type": "n8n-nodes-base.if",
+			"typeVersion": 2.2,
+			"position": [2540, 1220],
+			"parameters": {
+				"conditions": {
+					"options": {
+						"caseSensitive": true,
+						"leftValue": "",
+						"typeValidation": "strict",
+						"version": 2
+					},
+					"conditions": [
+						{
+							"id": "c1",
+							"leftValue": "={{ $json.approval_status }}",
+							"rightValue": "pending",
+							"operator": {
+								"type": "string",
+								"operation": "equals"
+							}
+						},
+						{
+							"id": "c2",
+							"leftValue": "={{ $runIndex }}",
+							"rightValue": 120,
+							"operator": {
+								"type": "number",
+								"operation": "lt"
+							}
+						}
+					],
+					"combinator": "and"
+				},
+				"options": {}
+			}
+		},
+		{
+			"id": "Use the yes once",
+			"name": "Use the yes once",
+			"type": "n8n-nodes-base.httpRequest",
+			"typeVersion": 4.2,
+			"position": [2540, 980],
+			"parameters": {
+				"method": "POST",
+				"url": "=https://api.enforra.com/v1/decide/{{ $('Ask Enforra').item.json.runtime_event_id }}/claim",
+				"authentication": "genericCredentialType",
+				"genericAuthType": "httpHeaderAuth",
+				"sendHeaders": true,
+				"headerParameters": {
+					"parameters": [
+						{
+							"name": "X-Enforra-Constraint-Version",
+							"value": "1"
+						}
+					]
+				},
+				"sendBody": true,
+				"specifyBody": "json",
+				"jsonBody": "={{ JSON.stringify({ approval_binding_digest: $('Ask Enforra').item.json.approval_binding_digest }) }}",
+				"options": {
+					"timeout": 10000
+				}
+			}
+		},
+		{
+			"id": "Take the checked values",
+			"name": "Take the checked values",
+			"type": "n8n-nodes-base.set",
+			"typeVersion": 3.4,
+			"position": [2860, 800],
+			"parameters": {
+				"mode": "raw",
+				"jsonOutput": "={{ JSON.stringify($('Ask Enforra').item.json.effective_args ?? { order: $('Your names in Enforra').item.json.order, amount: $('Your names in Enforra').item.json.amount }) }}",
+				"options": {}
+			}
+		},
+		{
+			"id": "Refund the order",
+			"name": "Refund the order",
+			"type": "n8n-nodes-base.set",
+			"typeVersion": 3.4,
+			"position": [3120, 800],
+			"parameters": {
+				"mode": "raw",
+				"jsonOutput": "={{ JSON.stringify({ refunded: true, order: $json.order, amount: $json.amount }) }}",
+				"options": {}
+			},
+			"notes": "A placeholder: put your own refund step here",
+			"notesInFlow": true
+		},
+		{
+			"id": "Tell the agent why not",
+			"name": "Tell the agent why not",
+			"type": "n8n-nodes-base.set",
+			"typeVersion": 3.4,
+			"position": [3120, 1160],
+			"parameters": {
+				"mode": "raw",
+				"jsonOutput": "={{ JSON.stringify({ refunded: false, reason: $json.approval_status === 'rejected' ? 'A person said no.' : $json.approval_status ? 'Nobody answered in time.' : $('Ask Enforra').item.json.reason }) }}",
+				"options": {}
+			}
+		}
+	],
+	"connections": {
+		"When a customer writes": {
+			"main": [
+				[
+					{
+						"node": "Support agent",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"OpenAI Chat Model": {
+			"ai_languageModel": [
+				[
+					{
+						"node": "Support agent",
+						"type": "ai_languageModel",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Remember the conversation": {
+			"ai_memory": [
+				[
+					{
+						"node": "Support agent",
+						"type": "ai_memory",
+						"index": 0
+					}
+				]
+			]
+		},
+		"look_up_order": {
+			"ai_tool": [
+				[
+					{
+						"node": "Support agent",
+						"type": "ai_tool",
+						"index": 0
+					}
+				]
+			]
+		},
+		"refund_order": {
+			"ai_tool": [
+				[
+					{
+						"node": "Support agent",
+						"type": "ai_tool",
+						"index": 0
+					}
+				]
+			]
+		},
+		"When the agent wants a refund": {
+			"main": [
+				[
+					{
+						"node": "Your names in Enforra",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Your names in Enforra": {
+			"main": [
+				[
+					{
+						"node": "Ask Enforra",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Ask Enforra": {
+			"main": [
+				[
+					{
+						"node": "May it run?",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"May it run?": {
+			"main": [
+				[
+					{
+						"node": "Take the checked values",
+						"type": "main",
+						"index": 0
+					}
+				],
+				[
+					{
+						"node": "Does a person decide?",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Does a person decide?": {
+			"main": [
+				[
+					{
+						"node": "Wait 5 seconds",
+						"type": "main",
+						"index": 0
+					}
+				],
+				[
+					{
+						"node": "Tell the agent why not",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Wait 5 seconds": {
+			"main": [
+				[
+					{
+						"node": "Look for an answer",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Look for an answer": {
+			"main": [
+				[
+					{
+						"node": "Did a person say yes?",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Did a person say yes?": {
+			"main": [
+				[
+					{
+						"node": "Use the yes once",
+						"type": "main",
+						"index": 0
+					}
+				],
+				[
+					{
+						"node": "Is it still open?",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Is it still open?": {
+			"main": [
+				[
+					{
+						"node": "Wait 5 seconds",
+						"type": "main",
+						"index": 0
+					}
+				],
+				[
+					{
+						"node": "Tell the agent why not",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Use the yes once": {
+			"main": [
+				[
+					{
+						"node": "Take the checked values",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		},
+		"Take the checked values": {
+			"main": [
+				[
+					{
+						"node": "Refund the order",
+						"type": "main",
+						"index": 0
+					}
+				]
+			]
+		}
+	},
+	"settings": {
+		"executionOrder": "v1"
+	},
+	"pinData": {}
+}

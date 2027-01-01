@@ -16,13 +16,15 @@ function person(order) {
 export function startEnforra(port) {
 	const events = new Map();
 	const asked = [];
+	/** What the person says about an order that does not say so itself. */
+	const answers = new Map();
 
 	function decide({ tool_name: tool, args_summary: args }, lowers) {
 		const id = randomUUID();
 		const event = {
 			id,
 			digest: createHash('sha256').update(id).digest('hex'),
-			state: person(String(args.order ?? '')),
+			state: answers.get(args.order) ?? person(String(args.order ?? '')),
 			claimed: false,
 		};
 		events.set(id, event);
@@ -80,6 +82,7 @@ export function startEnforra(port) {
 	server.listen(port);
 	return {
 		server,
+		answers,
 		asked,
 		used: () => [...events.values()].filter(({ claimed }) => claimed).length,
 	};

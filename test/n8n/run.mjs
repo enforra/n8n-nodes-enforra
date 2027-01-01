@@ -3,13 +3,14 @@
 // With PACKAGE=@enforra/n8n-nodes-enforra@0.1.0, n8n installs the node from npm, like a customer does.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { KEY, OTHER_KEY, startEnforra } from './enforra.mjs';
+import { startModel } from './model.mjs';
 
 const IMAGE = process.argv[2] ?? 'n8nio/n8n:latest';
 const PACKAGE = process.env.PACKAGE ?? '';
@@ -264,6 +265,28 @@ credentials.push({
 	data: { name: 'Authorization', value: `Bearer ${KEY}` },
 });
 
+// The example for n8n Cloud: an agent with a model, a memory and two tools, and the check with the nodes that every n8n has.
+const EXAMPLE = join(ROOT, 'examples/refund-agent-for-n8n-cloud.json');
+const example = JSON.parse(
+	readFileSync(EXAMPLE, 'utf8').replaceAll('https://api.enforra.com', `http://${HOST}:5598`),
+);
+Object.assign(example, { id: 'enforraTestExample', active: true });
+for (const one of example.nodes) {
+	if (one.type.endsWith('.httpRequest')) {
+		one.credentials = { httpHeaderAuth: { id: 'enforraKeyheader', name: 'header' } };
+	} else if (one.type.endsWith('.lmChatOpenAi')) {
+		one.credentials = { openAiApi: { id: 'enforraKeymodel', name: 'model' } };
+	} else if (one.type.endsWith('.chatTrigger')) {
+		one.parameters = { public: true, options: {} };
+	}
+}
+credentials.push({
+	id: 'enforraKeymodel',
+	name: 'model',
+	type: 'openAiApi',
+	data: { apiKey: 'not-a-key', url: `http://${HOST}:5597/v1` },
+});
+
 // Three programs: our two servers here, and n8n in Docker --------------------------------------------------------------------------
 
 const ran = [];
@@ -275,11 +298,12 @@ const tool = createServer(async (request, response) => {
 	response.end('{"done":true}');
 }).listen(5599);
 const enforra = startEnforra(5598);
+const model = startModel(5597);
 
 const given = mkdtempSync(join(tmpdir(), 'enforra-n8n-'));
 chmodSync(given, 0o755);
 writeFileSync(join(given, 'credentials.json'), JSON.stringify(credentials));
-const all = [guide, ...Object.values(flows)];
+const all = [guide, example, ...Object.values(flows)];
 writeFileSync(join(given, 'workflows.json'), JSON.stringify(all));
 const settings = {
 	N8N_ENCRYPTION_KEY: 'only-for-this-test',
@@ -548,6 +572,42 @@ try {
 		guidedNo.ran.length === 0 && guidedNo.text.includes('A person said no'),
 		guidedNo,
 	);
+
+	const chat = async (order) => {
+		const { webhookId } = example.nodes.find(({ type }) => type.endsWith('.chatTrigger'));
+		const answer = await fetch(`http://127.0.0.1:5678/webhook/${webhookId}/chat`, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				action: 'sendMessage',
+				sessionId: randomUUID(),
+				chatInput: `Please refund order ${order}`,
+			}),
+			signal: AbortSignal.timeout(90_000),
+		});
+		return `${answer.status} ${(await answer.text()).replaceAll('\\', '')}`;
+	};
+	const cheap = await chat(1041);
+	check(
+		'the example for n8n Cloud: the agent refunds a small order',
+		cheap.includes('"refunded":true') && cheap.includes('"amount":24'),
+		cheap,
+	);
+	enforra.answers.set('1042', 'rejected');
+	const declined = await chat(1042);
+	check(
+		'the example for n8n Cloud: a large one is not refunded after a no',
+		declined.includes('"refunded":false') && declined.includes('A person said no'),
+		declined,
+	);
+	enforra.answers.set('1042', 'approved');
+	const usedOnce = enforra.used();
+	const agreed = await chat(1042);
+	check(
+		'the example for n8n Cloud: a large one is refunded once after a yes',
+		agreed.includes('"refunded":true') && enforra.used() === usedOnce + 1,
+		agreed,
+	);
 } catch (error) {
 	wrong.push('the test itself');
 	console.log(String(error?.stack ?? error).slice(0, 2_500));
@@ -558,6 +618,7 @@ try {
 	rmSync(given, { recursive: true, force: true });
 	tool.close();
 	enforra.server.close();
+	model.close();
 }
 console.log(
 	`${right} right, ${wrong.length} wrong${wrong.length > 0 ? `: ${wrong.join(' | ')}` : ''}`,
